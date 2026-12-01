@@ -13,6 +13,9 @@ pub struct TinVertex {
     pub delta_z: f32,
 }
 
+
+pub use crate::export::*;
+
 #[derive(Clone, Debug)]
 pub struct NamedPolygon {
     pub name: String,
@@ -76,6 +79,7 @@ pub struct CursorSample {
     pub one_in_x: Option<f32>,
 }
 
+#[derive(Clone)] 
 pub struct SpatialTinIndex {
     pub triangles: Vec<TinTriangle>,
     min_xy: Vec2,
@@ -157,6 +161,7 @@ impl SpatialTinIndex {
     }
 }
 
+#[derive(Clone)]
 pub struct TinMesh {
     pub name: String,
     pub vertices: Vec<TinVertex>,
@@ -676,4 +681,44 @@ pub fn build_sample_landxml() -> String {
     }
     xml.push_str("</Faces></Definition></Surface></Surfaces></LandXML>");
     xml
+}
+impl LandXmlBundle {
+    pub fn append_bundle(&mut self, incoming: LandXmlBundle) {
+        let delta = (incoming.origin_offset - self.origin_offset).as_vec3();
+
+        for mut surf in incoming.surfaces {
+            if delta.length_squared() > 1e-8 {
+                for v in &mut surf.vertices {
+                    v.position[0] += delta.x;
+                    v.position[1] += delta.y;
+                    v.position[2] += delta.z;
+                }
+                for tri in &mut surf.spatial.triangles {
+                    tri.p0 += delta;
+                    tri.p1 += delta;
+                    tri.p2 += delta;
+                }
+                surf.min_bounds += delta;
+                surf.max_bounds += delta;
+                surf.spatial = SpatialTinIndex::new(
+                    surf.spatial.triangles,
+                    surf.min_bounds,
+                    surf.max_bounds,
+                );
+            }
+            self.global_min = self.global_min.min(surf.min_bounds);
+            self.global_max = self.global_max.max(surf.max_bounds);
+            self.surfaces.push(surf);
+        }
+
+        let delta_xy = Vec2::new(delta.x, delta.y);
+        for mut b in incoming.boundaries {
+            if delta_xy.length_squared() > 1e-8 {
+                for pt in &mut b.points {
+                    *pt += delta_xy;
+                }
+            }
+            self.boundaries.push(b);
+        }
+    }
 }

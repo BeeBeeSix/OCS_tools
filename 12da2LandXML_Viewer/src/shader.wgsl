@@ -1,16 +1,10 @@
 struct Uniforms {
     view_proj: mat4x4<f32>,
-    // Plan-view clipping: [min_x, min_y, max_x, max_y] in local space
     clip_box: vec4<f32>,
-    // Optional arbitrary plan-view half-plane: [nx, ny, distance, enabled (0.0 or 1.0)]
     clip_plane: vec4<f32>,
-    // [min_z, max_z, contour_interval, wireframe_alpha]
     shading_params: vec4<f32>,
-    // [sun_x, sun_y, sun_z, color_mode]
-    // color_mode: 0 = Elevation, 1 = Cut/Fill Isopach, 2 = Slope Angle, 3 = Aspect Direction, 4 = Elevation Bands
-    sun_and_mode: vec4<f32>,
-    // [poly_vertex_count, cut_fill_range, band_step, 0.0]
-    poly_and_ramp: vec4<f32>,
+    sun_dir: vec4<f32>,
+    mode_params: vec4<f32>, // [mode (0..4), poly_count, band_step, cut_fill_range]
 };
 
 @group(0) @binding(0)
@@ -48,18 +42,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
-fn point_in_polygon(p: vec2<f32>, count: u32) -> bool {
-    if (count < 3u) {
-        return true;
-    }
-    var inside: bool = false;
-    var j: u32 = count - 1u;
-    for (var i: u32 = 0u; i < count; i = i + 1u) {
+fn point_in_poly(p: vec2<f32>, count: u32) -> bool {
+    var inside = false;
+    var j = count - 1u;
+    for (var i = 0u; i < count; i = i + 1u) {
         let pi = clip_poly[i];
         let pj = clip_poly[j];
-        let intersect = ((pi.y > p.y) != (pj.y > p.y)) &&
-            (p.x < (pj.x - pi.x) * (p.y - pi.y) / ((pj.y - pi.y) + 1e-7) + pi.x);
-        if (intersect) {
+        if (((pi.y > p.y) != (pj.y > p.y)) &&
+            (p.x < (pj.x - pi.x) * (p.y - pi.y) / ((pj.y - pi.y) + 1e-6) + pi.x)) {
             inside = !inside;
         }
         j = i;
@@ -82,119 +72,110 @@ fn hypsometric_color(t: f32) -> vec3<f32> {
 }
 
 fn cut_fill_color(dz: f32, max_range: f32) -> vec3<f32> {
-    let r = max(max_range, 0.05);
-    let norm = clamp(dz / r, -1.0, 1.0);
-    let neutral = vec3<f32>(0.82, 0.83, 0.85);
-    if (norm < -0.01) {
-        // Cut (Design below Reference): Light Coral -> Deep Red
-        let deep_cut = vec3<f32>(0.82, 0.12, 0.15);
-        return mix(neutral, deep_cut, pow(-norm, 0.75));
-    } else if (norm > 0.01) {
-        // Fill (Design above Reference): Sky Blue -> Deep Cobalt
-        let deep_fill = vec3<f32>(0.12, 0.38, 0.88);
-        return mix(neutral, deep_fill, pow(norm, 0.75));
+    let t = clamp(dz / max(max_range, 0.05), -1.0, 1.0);
+    let neutral = vec3<f32>(0.82, 0.84, 0.86);
+    if (t < 0.0) {
+        // Cut: Neutral -> Orange -> Deep Red
+        let a = -t;
+        return mix(neutral, vec3<f32>(0.90, 0.14, 0.14), pow(a, 0.75));
+    } else {
+        // Fill: Neutral -> Cyan -> Deep Blue
+        return mix(neutral, vec3<f32>(0.12, 0.42, 0.92), pow(t, 0.75));
     }
-    return vec3<f32>(0.35, 0.78, 0.42); // On-grade tolerance band
 }
 
 fn slope_color(n: vec3<f32>) -> vec3<f32> {
-    // Slope angle from vertical Z axis (0 deg = flat, 45+ deg = steep)
-    let cos_theta = clamp(n.z, 0.0, 1.0);
-    let deg = acos(cos_theta) * 57.29578;
-    let t = clamp(deg / 45.0, 0.0, 1.0);
-    let flat = vec3<f32>(0.20, 0.72, 0.38);
-    let mid = vec3<f32>(0.95, 0.82, 0.22);
-    let steep = vec3<f32>(0.85, 0.18, 0.18);
-    if (t < 0.5) {
-        return mix(flat, mid, t * 2.0);
-    }
-    return mix(mid, steep, (t - 0.5) * 2.0);
+    let angle_deg = degrees(acos(clamp(n.z, 0.0, 1.0)));
+    let t = clamp(angle_deg / 45.0, 0.0, 1.0);
+    let c0 = vec3<f32>(0.20, 0.72, 0.32); // Flat (0 deg) - Green
+    let c1 = vec3<f32>(0.95, 0.85, 0.20); // Moderate (15 deg) - Yellow
+    let c2 = vec3<f32>(0.95, 0.45, 0.12); // Steep (30 deg) - Orange
+    let c3 = vec3<f32>(0.85, 0.10, 0.20); // Very steep (45+ deg) - Red
+    let s = t * 3.0;
+    if (s < 1.0) { return mix(c0, c1, fract(s)); }
+    if (s < 2.0) { return mix(c1, c2, fract(s)); }
+    return mix(c2, c3, fract(s));
 }
 
 fn aspect_color(n: vec3<f32>) -> vec3<f32> {
-    let horiz = length(n.xy);
-    if (horiz < 0.015) {
-        return vec3<f32>(0.65, 0.65, 0.68); // Flat ground
+    if (length(n.xy) < 0.01) {
+        return vec3<f32>(0.65, 0.65, 0.68); // Flat triangles
     }
-    // Azimuth angle in XY plane (+Y North, +X East)
-    let angle = atan2(n.x, n.y); // -PI..PI
-    let hue = fract(angle / 6.2831853 + 1.0);
-    let k = vec3<f32>(1.0, 2.0 / 3.0, 1.0 / 3.0);
-    let p = abs(fract(vec3<f32>(hue) + k) * 6.0 - 3.0);
-    return clamp(p - 1.0, vec3<f32>(0.0), vec3<f32>(1.0)) * 0.85 + 0.15;
+    // Compass azimuth (0 = North/+Y, 90 = East/+X)
+    let az = atan2(n.x, n.y);
+    let hue = fract(az / 6.2831853 + 1.0);
+    let r = abs(hue * 6.0 - 3.0) - 1.0;
+    let g = 2.0 - abs(hue * 6.0 - 2.0);
+    let b = 2.0 - abs(hue * 6.0 - 4.0);
+    return clamp(vec3<f32>(r, g, b), vec3<f32>(0.0), vec3<f32>(1.0)) * 0.85 + 0.1;
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // 1. Plan-view XY Bounding Box Clipping
+    // 1. XY Clip Box
     if (in.local_pos.x < u.clip_box.x || in.local_pos.y < u.clip_box.y ||
         in.local_pos.x > u.clip_box.z || in.local_pos.y > u.clip_box.w) {
         discard;
     }
 
-    // 2. Plan-view Arbitrary Line/Section Clipping
+    // 2. Azimuth Section Plane Clip
     if (u.clip_plane.w > 0.5) {
-        let side = dot(in.local_pos.xy, u.clip_plane.xy) - u.clip_plane.z;
-        if (side > 0.0) {
+        if (dot(in.local_pos.xy, u.clip_plane.xy) - u.clip_plane.z > 0.0) {
             discard;
         }
     }
 
-    // 3. Plan-view Arbitrary Polygon Clipping (Storage Buffer)
-    let poly_count = u32(u.poly_and_ramp.x + 0.5);
-    if (poly_count >= 3u) {
-        if (!point_in_polygon(in.local_pos.xy, poly_count)) {
-            discard;
-        }
+    // 3. Polygon Clip Storage Buffer
+    let poly_count = u32(u.mode_params.y + 0.5);
+    if (poly_count >= 3u && !point_in_poly(in.local_pos.xy, poly_count)) {
+        discard;
     }
 
     let n = normalize(in.normal);
+    let mode = u32(u.mode_params.x + 0.5);
     let z_range = max(u.shading_params.y - u.shading_params.x, 0.001);
     let t_elev = (in.world_z - u.shading_params.x) / z_range;
-    let mode = u32(u.sun_and_mode.w + 0.5);
 
-    // 4. Select Surface Shading Ramp
     var base_color: vec3<f32>;
     if (mode == 1u) {
-        base_color = cut_fill_color(in.delta_z, u.poly_and_ramp.y);
+        base_color = cut_fill_color(in.delta_z, u.mode_params.w);
     } else if (mode == 2u) {
         base_color = slope_color(n);
     } else if (mode == 3u) {
         base_color = aspect_color(n);
     } else if (mode == 4u) {
-        let band_step = max(u.poly_and_ramp.z, 0.1);
-        let band_z = floor(in.world_z / band_step) * band_step;
+        let step_m = max(u.mode_params.z, 0.05);
+        let band_z = floor(in.world_z / step_m) * step_m;
         let t_band = (band_z - u.shading_params.x) / z_range;
         base_color = hypsometric_color(t_band);
     } else {
         base_color = hypsometric_color(t_elev);
     }
 
-    // 5. Directional Hillshading
-    let light_dir = normalize(u.sun_and_mode.xyz);
-    let ndotl = max(dot(n, light_dir), 0.0);
-    let shade = 0.42 + 0.58 * ndotl;
+    // Hillshade (softer in Aspect/Slope modes so colors stay true)
+    let ndotl = max(dot(n, normalize(u.sun_dir.xyz)), 0.0);
+    let shade = select(0.45 + 0.55 * ndotl, 0.78 + 0.22 * ndotl, mode == 2u || mode == 3u);
     base_color *= shade;
 
-    // 6. Screen-space Anti-Aliased Contour Lines (Elevation or Cut/Fill Isopach)
+    // Anti-aliased Contour / Isopach Lines
     let interval = u.shading_params.z;
     if (interval > 0.0) {
         let scalar = select(in.world_z, in.delta_z, mode == 1u);
         let coord = scalar / interval;
-        let grid = abs(fract(coord - 0.5) - 0.5) / fwidth(coord);
+        let grid = abs(fract(coord - 0.5) - 0.5) / max(fwidth(coord), 1e-5);
         let line = min(grid, 1.0);
-        let is_major = abs(fract(coord / 5.0 - 0.5) - 0.5) < 0.1;
-        let contour_alpha = (1.0 - line) * select(0.32, 0.72, is_major);
-        base_color = mix(base_color, vec3<f32>(0.07, 0.07, 0.08), contour_alpha);
+        let is_major = abs(fract(coord / 5.0 - 0.5) - 0.5) < 0.08;
+        let alpha = (1.0 - line) * select(0.35, 0.75, is_major);
+        base_color = mix(base_color, vec3<f32>(0.06, 0.06, 0.06), alpha);
     }
 
-    // 7. Barycentric TIN Triangle Edge Wireframe Overlay
+    // Barycentric TIN Triangle Wireframe Overlay
     let wire_alpha = u.shading_params.w;
     if (wire_alpha > 0.001) {
-        let d = fwidth(in.barycentric);
-        let a3 = smoothstep(vec3<f32>(0.0), d * 1.15, in.barycentric);
-        let edge_factor = 1.0 - min(min(a3.x, a3.y), a3.z);
-        base_color = mix(base_color, vec3<f32>(0.05, 0.05, 0.06), edge_factor * wire_alpha);
+        let fw = max(fwidth(in.barycentric), vec3<f32>(1e-5));
+        let edge_dist = smoothstep(vec3<f32>(0.0), fw * 1.35, in.barycentric);
+        let edge = 1.0 - min(min(edge_dist.x, edge_dist.y), edge_dist.z);
+        base_color = mix(base_color, vec3<f32>(0.05, 0.05, 0.08), edge * wire_alpha);
     }
 
     return vec4<f32>(base_color, 1.0);
