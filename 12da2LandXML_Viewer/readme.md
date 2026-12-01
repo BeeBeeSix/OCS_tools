@@ -1,6 +1,7 @@
 # 12da & LandXML TIN Surface Viewer
 
 A fast, GPU-accelerated civil engineering and survey TIN surface viewer built in **Rust** using **`eframe` / `egui`** and **`wgpu`**. Designed for inspecting 12d Model (`.12da`) and LandXML (`.xml`) Triangulated Irregular Networks (TINs), comparing design vs. existing surfaces, cutting interactive multi-surface cross-sections, and exporting clipped surfaces and contours.
+<img width="1200" height="900" alt="image" src="https://github.com/user-attachments/assets/d77c5f9a-676c-4cf0-b65d-d200cd99340d" />
 
 ---
 
