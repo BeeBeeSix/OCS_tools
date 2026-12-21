@@ -2,8 +2,8 @@
 
 A dockable panel plugin for [OpenCADStudio](https://github.com/BeeBeeSix/MyOpenCADStudio) that lists the Civil 3D styles in the active drawing and lets you apply, copy and edit surface styles without leaving the program.
 
-<!-- Add a screenshot here, for example: -->
-<!-- ![Civil 3D Styles panel](docs/panel.png) -->
+<img width="607" height="443" alt="image" src="https://github.com/user-attachments/assets/80c47ca6-ac59-40d7-b845-318ae9975644" />
+
 
 ## Features
 
