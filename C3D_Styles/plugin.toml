@@ -1,0 +1,13 @@
+[plugin]
+id = "beebeesix.civil3d.surface_styles"
+name = "Civil 3D Style Browser & Applier"
+version = "0.4.0"
+description = "Dockable palette listing Civil 3D styles, applying surface styles, and editing contour intervals"
+author = "BeeBeeSix"
+license = "GPL-3.0-only"
+
+[opencad]
+api_version = 81
+ribbon_order = 160
+command_prefixes = ["CIVILSTYLES", "LISTSURFSTYLES", "LSS", "APPLY_SURFACE_STYLE", "REFRESH_STYLES", "SET_CONTOUR_INTERVALS", "SET_SURFACE_COMPONENTS"]
+xdata_apps = []

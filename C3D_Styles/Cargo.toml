@@ -1,0 +1,16 @@
+[package]
+name = "ocs-civil-styles"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+  # commit 61917f0b7b0c (Plugin API 81)
+  ocs_plugin_api = { git = "https://github.com/BeeBeeSix/MyOpenCADStudio", rev = "61917f0b7b0c01997334b7d737fea53bafacca08", features = ["host"] }
+  # plugin.toml: api_version = 81
+
+
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
