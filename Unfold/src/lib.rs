@@ -14,7 +14,7 @@ use unfold::{Settings, P3};
 static MANIFEST: PluginManifest = PluginManifest {
     id: "my.unfold",
     name: "Paper Model Unfolder",
-    version: "0.2.0",
+    version: "0.3.0",
     description: "Unfold 3D solids into cut and fold patterns.",
     api_version: ApiVersion::CURRENT,
     ribbon_order: 60,
@@ -98,6 +98,21 @@ fn linetypes(host: &mut dyn HostApi, store: &Store) -> [String; 4] {
     })
 }
 
+/// Group one pattern under the next free name: UNFOLD_1, UNFOLD_2, ...
+fn group(host: &mut dyn HostApi, mut members: Vec<document::Handle>, number: &mut u32) -> Result<String, String> {
+    members.retain(|h| !h.is_null()); // entities the host refused
+    let mut last = String::from("no free group name");
+    for _ in 0..1000 {
+        let name = format!("UNFOLD_{number}");
+        *number += 1;
+        match host.table_operation(TableOperation::GroupCreate { name: name.clone(), members: members.clone() }) {
+            Ok(_) => return Ok(name),
+            Err(e) => last = e, // usually the name is taken by an earlier run
+        }
+    }
+    Err(last)
+}
+
 fn run(host: &mut dyn HostApi, angle_override: Option<f64>) {
     let store = Store::load();
     let cfg = Settings { tab_width: store.num("tab_width", 0.5, 1000.0), flat_deg: store.num("flat_angle", 0.0, 10.0), tabs: store.flag("tabs"), labels: store.flag("labels") };
@@ -134,9 +149,10 @@ fn run(host: &mut dyn HostApi, angle_override: Option<f64>) {
             host.add_layer(LayerConfig { name: layers[i].clone(), color: Some(color), linetype: None, lineweight: None, off: None, frozen: None, locked: None, plottable: None, transparency: None, description: None });
         }
     }
-    let mut out = Vec::new();
     let mut top = 0.0; // each solid gets its own row
+    let mut number = 1;
     for p in &patterns {
+        let mut out = Vec::new();
         let height = p.cuts.iter().flatten().fold(0.0f64, |m, q| m.max(q[1]));
         let low = p.cuts.iter().flatten().fold(0.0f64, |m, q| m.min(q[1]));
         let dy = top - low;
@@ -174,8 +190,12 @@ fn run(host: &mut dyn HostApi, angle_override: Option<f64>) {
         if p.open_edges > 0 { host.push_info(&format!("UNFOLD: warning, {} open edge(s).", p.open_edges)); }
         if p.missing_tabs > 0 { host.push_info(&format!("UNFOLD: {} edge(s) had no room for a tab.", p.missing_tabs)); }
         top += height - low + (cfg.tab_width * 3.0).max(10.0);
+        let handles = host.add_entities(out);
+        match group(host, handles, &mut number) {
+            Ok(name) => host.push_info(&format!("UNFOLD: grouped as {name}.")),
+            Err(e) => host.push_error(&format!("UNFOLD: pattern drawn but not grouped: {e}")),
+        }
     }
-    host.add_entities(out);
     host.end_undo_group();
     host.bump_geometry();
     host.set_dirty();
