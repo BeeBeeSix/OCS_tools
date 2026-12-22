@@ -1,0 +1,11 @@
+[plugin]
+id = "my.unfold"
+name = "Paper Model Unfolder"
+version = "0.1.0"
+description = "Unfold 3D solids into cut and fold patterns."
+
+[opencad]
+api_version = 81
+ribbon_order = 60
+command_prefixes = ["UNF_"]
+xdata_apps = []

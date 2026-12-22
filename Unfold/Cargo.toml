@@ -1,0 +1,16 @@
+[package]
+name = "unfold-plugin"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+# Keep the tag equal to the Open CAD Studio release you run.
+[dependencies]
+ocs_plugin_api = { git = "https://github.com/HakanSeven12/OpenCADStudio", tag = "v2026.52", features = ["host"] }
+ocs_solid = { git = "https://github.com/HakanSeven12/OpenCADStudio", tag = "v2026.52" }
+document = { package = "opencaddocument", git = "https://github.com/HakanSeven12/opencaddocument.git", rev = "d3f38625c2c33f0af751a4c9bf0a58aee2540676", features = ["serde", "mline-pilot"] }
