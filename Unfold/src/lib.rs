@@ -1,19 +1,20 @@
 //! UNF_UNFOLD: unfold the selected 3DSOLIDs into a paper-model pattern.
+pub mod settings;
 pub mod unfold;
 
 use document::entities::{LwPolyline, LwVertex, Line, Solid3D, Text, TextHorizontalAlignment, TextVerticalAlignment};
 use document::types::{Color, Vector2, Vector3};
-use document::xdata::XDataValue;
 use document::EntityType;
-use ocs_plugin_api::host::{BuiltinPlugin, HostApi, LayerConfig};
+use ocs_plugin_api::host::{BuiltinPlugin, HostApi, LayerConfig, TableOperation};
 use ocs_plugin_api::manifest::{ApiVersion, PluginManifest};
 use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
+use settings::{SettingsCommand, Store, KINDS, LINETYPES};
 use unfold::{Settings, P3};
 
 static MANIFEST: PluginManifest = PluginManifest {
     id: "my.unfold",
     name: "Paper Model Unfolder",
-    version: "0.1.0",
+    version: "0.2.0",
     description: "Unfold 3D solids into cut and fold patterns.",
     api_version: ApiVersion::CURRENT,
     ribbon_order: 60,
@@ -30,33 +31,11 @@ impl CadModule for Module {
         GROUPS.get_or_init(|| vec![RibbonGroup { title: "Paper model", tools: vec![RibbonItem::LargeTool(ToolDef {
             id: "UNF_UNFOLD", label: "Unfold", icon: IconKind::Glyph("◫"),
             event: ModuleEvent::Command("UNF_UNFOLD".to_string()),
+        }), RibbonItem::LargeTool(ToolDef {
+            id: "UNF_SETTINGS", label: "Settings", icon: IconKind::Glyph("⚙"),
+            event: ModuleEvent::Command("UNF_SETTINGS".to_string()),
         })] }])
     }
-}
-
-/// Settings saved by the UNFOLDDLG LISP dialog, or defaults.
-fn settings(host: &dyn HostApi) -> (Settings, f64) {
-    let mut cfg = Settings { tab_width: 5.0, flat_deg: 1.0, tabs: true, labels: true };
-    let mut scale = 1.0;
-    let point = host.document().entities().find_map(|e| match e {
-        EntityType::Point(p) if p.common.layer == "OCS-PY-CFG-UNFOLD" => Some(p.common.handle),
-        _ => None,
-    });
-    let Some(record) = point.and_then(|h| host.read_record(h, "OCS_PY_CFG")) else { return (cfg, scale) };
-    for value in &record.values {
-        let XDataValue::String(text) = value else { continue };
-        let Some((k, v)) = text.split_once('=') else { continue };
-        let num = v.trim().parse::<f64>().ok().filter(|n| n.is_finite());
-        match (k, num) {
-            ("scale", Some(n)) if n > 0.0 => scale = n,
-            ("tab_width", Some(n)) => cfg.tab_width = n,
-            ("flat_angle", Some(n)) => cfg.flat_deg = n,
-            ("tabs", _) => cfg.tabs = v.trim() == "1",
-            ("labels", _) => cfg.labels = v.trim() == "1",
-            _ => {}
-        }
-    }
-    (cfg, scale)
 }
 
 /// Triangles of a solid's faces from its ACIS data. `angle` is the most a facet turns, radians.
@@ -95,14 +74,35 @@ fn mesh_brep(brep: &ocs_solid::model::Brep, angle: f64, verts: &mut Vec<P3>, tri
     Ok(())
 }
 
-fn line(a: [f64; 2], b: [f64; 2], layer: &str) -> EntityType {
-    let mut l = Line::from_points(Vector3::new(a[0], a[1], 0.0), Vector3::new(b[0], b[1], 0.0));
-    l.common.layer = layer.into();
-    EntityType::Line(l)
+/// Create or update the dashed linetypes in use; returns the linetype name per kind.
+fn linetypes(host: &mut dyn HostApi, store: &Store) -> [String; 4] {
+    let d = store.num("dash", 0.1, 1000.0);
+    KINDS.map(|(id, ..)| {
+        let which = store.index(&format!("{id}_lt"), LINETYPES.len());
+        let (name, pattern) = match which {
+            1 => ("UNFOLD-DASHED", vec![d, -d * 0.5]),
+            2 => ("UNFOLD-DASHDOT", vec![d, -d * 0.4, 0.0, -d * 0.4]),
+            3 => ("UNFOLD-DOTTED", vec![0.0, -d * 0.4]),
+            _ => return "Continuous".to_string(),
+        };
+        let description = format!("Unfold {}", LINETYPES[which]);
+        let op = if host.document().line_types.contains(name) {
+            TableOperation::LinetypeModify { name: name.into(), description: Some(description), pattern: Some(pattern) }
+        } else {
+            TableOperation::LinetypeCreate { name: name.into(), description, pattern }
+        };
+        match host.table_operation(op) {
+            Ok(_) => name.to_string(),
+            Err(e) => { host.push_error(&format!("UNFOLD: linetype {name}: {e}")); "Continuous".to_string() }
+        }
+    })
 }
 
-fn run(host: &mut dyn HostApi, angle_deg: f64) {
-    let (cfg, scale) = settings(host);
+fn run(host: &mut dyn HostApi, angle_override: Option<f64>) {
+    let store = Store::load();
+    let cfg = Settings { tab_width: store.num("tab_width", 0.5, 1000.0), flat_deg: store.num("flat_angle", 0.0, 10.0), tabs: store.flag("tabs"), labels: store.flag("labels") };
+    let scale = store.num("scale", 0.0001, 10000.0);
+    let angle_deg = angle_override.unwrap_or_else(|| store.num("angle", 1.0, 45.0));
     let selected = host.selection();
     let solids: Vec<Solid3D> = host.document().entities().filter_map(|e| match e {
         EntityType::Solid3D(s) if selected.contains(&s.common.handle) => Some(s.clone()),
@@ -112,15 +112,31 @@ fn run(host: &mut dyn HostApi, angle_deg: f64) {
         host.push_error("UNFOLD: select one or more 3D solids first.");
         return;
     }
+    let mut patterns = Vec::new();
+    for solid in &solids {
+        match solid_mesh(solid, angle_deg.to_radians()) {
+            Ok((mut verts, tris)) => {
+                for p in &mut verts { *p = p.map(|c| c * scale); }
+                patterns.push(unfold::unfold(&verts, &tris, &cfg));
+            }
+            Err(why) => host.push_error(&format!("UNFOLD: {why}.")),
+        }
+    }
+    if patterns.is_empty() { return; }
+
+    host.begin_undo_group("Unfold Paper Model");
+    let types = linetypes(host, &store);
+    let layers = KINDS.map(|(id, ..)| store.layer(id));
+    for (i, (id, ..)) in KINDS.iter().enumerate() {
+        // a layer already in the drawing keeps its own colour
+        if !host.document().layers.contains(&layers[i]) {
+            let color = Color::from_index(store.index(&format!("{id}_color"), 7) as i16 + 1);
+            host.add_layer(LayerConfig { name: layers[i].clone(), color: Some(color), linetype: None, lineweight: None, off: None, frozen: None, locked: None, plottable: None, transparency: None, description: None });
+        }
+    }
     let mut out = Vec::new();
     let mut top = 0.0; // each solid gets its own row
-    for solid in &solids {
-        let (mut verts, tris) = match solid_mesh(solid, angle_deg.to_radians()) {
-            Ok(mesh) => mesh,
-            Err(why) => { host.push_error(&format!("UNFOLD: {why}.")); continue; }
-        };
-        for p in &mut verts { *p = p.map(|c| c * scale); }
-        let p = unfold::unfold(&verts, &tris, &cfg);
+    for p in &patterns {
         let height = p.cuts.iter().flatten().fold(0.0f64, |m, q| m.max(q[1]));
         let low = p.cuts.iter().flatten().fold(0.0f64, |m, q| m.min(q[1]));
         let dy = top - low;
@@ -129,11 +145,17 @@ fn run(host: &mut dyn HostApi, angle_deg: f64) {
             let mut pl = LwPolyline::new();
             pl.vertices = ring.iter().map(|&q| { let q = up(q); LwVertex::new(Vector2::new(q[0], q[1])) }).collect();
             pl.is_closed = true;
-            pl.common.layer = "PAPER-CUT".into();
+            pl.common.layer = layers[0].clone();
+            pl.common.linetype = types[0].clone();
             out.push(EntityType::LwPolyline(pl));
         }
         for f in &p.folds {
-            out.push(line(up(f.a), up(f.b), if f.mountain { "PAPER-FOLD-MTN" } else { "PAPER-FOLD-VAL" }));
+            let k = if f.mountain { 1 } else { 2 };
+            let (a, b) = (up(f.a), up(f.b));
+            let mut l = Line::from_points(Vector3::new(a[0], a[1], 0.0), Vector3::new(b[0], b[1], 0.0));
+            l.common.layer = layers[k].clone();
+            l.common.linetype = types[k].clone();
+            out.push(EntityType::Line(l));
         }
         for l in &p.labels {
             let q = up(l.at);
@@ -144,18 +166,14 @@ fn run(host: &mut dyn HostApi, angle_deg: f64) {
             t.alignment_point = Some(at);
             t.horizontal_alignment = TextHorizontalAlignment::Center;
             t.vertical_alignment = TextVerticalAlignment::Middle;
-            t.common.layer = "PAPER-LABELS".into();
+            t.common.layer = layers[3].clone();
+            t.common.linetype = types[3].clone();
             out.push(EntityType::Text(t));
         }
         host.push_info(&format!("UNFOLD: {} faces, {} piece(s).", p.faces, p.islands));
         if p.open_edges > 0 { host.push_info(&format!("UNFOLD: warning, {} open edge(s).", p.open_edges)); }
         if p.missing_tabs > 0 { host.push_info(&format!("UNFOLD: {} edge(s) had no room for a tab.", p.missing_tabs)); }
         top += height - low + (cfg.tab_width * 3.0).max(10.0);
-    }
-    if out.is_empty() { return; }
-    host.begin_undo_group("Unfold Paper Model");
-    for (name, color) in [("PAPER-CUT", 7), ("PAPER-FOLD-MTN", 1), ("PAPER-FOLD-VAL", 4), ("PAPER-LABELS", 3)] {
-        host.add_layer(LayerConfig { name: name.into(), color: Some(Color::from_index(color)), linetype: None, lineweight: None, off: None, frozen: None, locked: None, plottable: None, transparency: None, description: None });
     }
     host.add_entities(out);
     host.end_undo_group();
@@ -169,10 +187,15 @@ impl BuiltinPlugin for Unfolder {
     fn ribbon(&self) -> Box<dyn CadModule> { Box::new(Module) }
     fn dispatch(&self, host: &mut dyn HostApi, cmd: &str) -> bool {
         let mut words = cmd.split_whitespace();
-        if !words.next().is_some_and(|w| w.eq_ignore_ascii_case("UNF_UNFOLD")) { return false; }
-        // optional argument: facet angle in degrees (10 gives a 36-sided cylinder)
-        let angle = words.next().and_then(|w| w.parse::<f64>().ok()).filter(|a| (1.0..=45.0).contains(a)).unwrap_or(10.0);
-        run(host, angle);
+        let Some(name) = words.next() else { return false };
+        if name.eq_ignore_ascii_case("UNF_SETTINGS") {
+            host.start_interactive(Box::new(SettingsCommand));
+        } else if name.eq_ignore_ascii_case("UNF_UNFOLD") {
+            // optional argument: tessellation angle for this run only
+            run(host, words.next().and_then(|w| w.parse::<f64>().ok()).filter(|a| (1.0..=45.0).contains(a)));
+        } else {
+            return false;
+        }
         true
     }
 }
