@@ -1,16 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attribution;
+mod coverage;
 mod dem_engine;
 mod landxml_writer;
 
+use attribution::{fetch_attribution_catalog, write_attribution_txt, SourceMeta};
+use coverage::{fetch_global_coverage_z4, find_sources_for_bbox, CoveragePolygon};
 use dem_engine::{fetch_and_reproject_dem, get_wgs84_utm_epsg, BBox};
 use eframe::egui;
 use landxml_writer::write_landxml_surface;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use walkers::sources::OpenStreetMap;
 use walkers::{lon_lat, HttpTiles, Map, MapMemory, Position};
@@ -36,6 +42,12 @@ struct MapterhornApp {
 
     bbox: BBox,
     drag_start: Option<Position>,
+
+    show_coverage: bool,
+    source_filter: String,
+    coverage_polys: Arc<Mutex<Vec<CoveragePolygon>>>,
+    attr_catalog: Arc<Mutex<HashMap<String, SourceMeta>>>,
+    bg_rx: Receiver<String>,
 
     search_query: String,
     auto_utm: bool,
@@ -69,12 +81,52 @@ impl MapterhornApp {
             .to_string_lossy()
             .into_owned();
 
+        let coverage_polys = Arc::new(Mutex::new(Vec::new()));
+        let attr_catalog = Arc::new(Mutex::new(HashMap::new()));
+        let (bg_tx, bg_rx) = mpsc::channel();
+
+        let polys_bg = Arc::clone(&coverage_polys);
+        let cat_bg = Arc::clone(&attr_catalog);
+        let ctx_bg = cc.egui_ctx.clone();
+        thread::spawn(move || {
+            match fetch_attribution_catalog() {
+                Ok(cat) => {
+                    let count = cat.len();
+                    if let Ok(mut guard) = cat_bg.lock() {
+                        *guard = cat;
+                    }
+                    let _ = bg_tx.send(format!("Loaded {count} attribution sources."));
+                }
+                Err(e) => {
+                    let _ = bg_tx.send(format!("Attribution load error: {e}"));
+                }
+            }
+            match fetch_global_coverage_z4() {
+                Ok(polys) => {
+                    let count = polys.len();
+                    if let Ok(mut guard) = polys_bg.lock() {
+                        *guard = polys;
+                    }
+                    let _ = bg_tx.send(format!("Loaded {count} coverage polygons."));
+                }
+                Err(e) => {
+                    let _ = bg_tx.send(format!("Coverage load error: {e}"));
+                }
+            }
+            ctx_bg.request_repaint();
+        });
+
         let mut app = Self {
             tiles: HttpTiles::new(OpenStreetMap, cc.egui_ctx.clone()),
             map_memory,
             map_center: lon_lat(173.9475, -35.2260),
             bbox: default_bbox,
             drag_start: None,
+            show_coverage: true,
+            source_filter: String::new(),
+            coverage_polys,
+            attr_catalog,
+            bg_rx,
             search_query: String::new(),
             auto_utm: true,
             epsg_text: "32760".to_string(),
@@ -84,7 +136,7 @@ impl MapterhornApp {
             out_path: default_out,
             is_exporting: false,
             progress: 0.0,
-            logs: vec!["Ready.".to_string()],
+            logs: vec!["Ready. Loading coverage & attribution metadata...".to_string()],
             rx: None,
         };
         app.update_auto_epsg();
@@ -120,7 +172,6 @@ impl MapterhornApp {
                 .query(&[("q", query.as_str()), ("format", "json"), ("limit", "1")])
                 .send();
 
-
             if let Ok(r) = resp {
                 if let Ok(mut items) = r.json::<Vec<NominatimResult>>() {
                     if let Some(first) = items.pop() {
@@ -138,7 +189,7 @@ impl MapterhornApp {
                             };
                             self.update_auto_epsg();
                             self.log(format!(
-                                "Moved to {:.4}, {:.4} (UTM {})",
+                                "Moved to {:.4}, {:.4} (EPSG {})",
                                 lat, lon, self.epsg_text
                             ));
                             return;
@@ -206,6 +257,8 @@ impl MapterhornApp {
         let bbox = self.bbox;
         let zoom = self.zoom;
         let step = self.step;
+        let polys_arc = Arc::clone(&self.coverage_polys);
+        let cat_arc = Arc::clone(&self.attr_catalog);
 
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -233,7 +286,16 @@ impl MapterhornApp {
                 let pts = grid.rows * grid.cols;
                 let _ = tx.send(WorkerMsg::Log(format!("Writing LandXML TIN ({pts} pts)...")));
                 ctx.request_repaint();
-                write_landxml_surface(&PathBuf::from(&out_str), &surf_name, epsg, &grid)?;
+
+                let xml_path = PathBuf::from(&out_str);
+                write_landxml_surface(&xml_path, &surf_name, epsg, &grid)?;
+
+                let polys = polys_arc.lock().map(|g| g.clone()).unwrap_or_default();
+                let catalog = cat_arc.lock().map(|g| g.clone()).unwrap_or_default();
+                let matched = find_sources_for_bbox(&polys, bbox);
+                let attr_path = write_attribution_txt(&xml_path, bbox, zoom, &matched, &catalog)?;
+
+                let _ = tx.send(WorkerMsg::Log(format!("Saved Attribution: {attr_path}")));
                 let _ = tx.send(WorkerMsg::Progress(1.0));
                 Ok(format!("Saved LandXML (EPSG:{epsg}): {out_str}"))
             });
@@ -245,6 +307,10 @@ impl MapterhornApp {
 }
 impl eframe::App for MapterhornApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            self.logs.push(msg);
+        }
+
         if let Some(rx) = &self.rx {
             let mut done = false;
             while let Ok(msg) = rx.try_recv() {
@@ -269,69 +335,72 @@ impl eframe::App for MapterhornApp {
             }
         }
 
-        egui::Panel::left("controls")
-            .exact_size(340.0)
-            .show(ui, |ui| {
-                ui.heading("Map Controls");
-                ui.label("• Left-drag: Pan | Scroll: Zoom");
-                ui.label("• Right-drag (or Shift+Left): Select area");
-                ui.add_space(4.0);
-                ui.monospace(format!(
-                    "W: {:.5}, S: {:.5}\nE: {:.5}, N: {:.5} (EPSG {})",
-                    self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat, self.epsg_text
-                ));
-
-                ui.separator();
-                ui.heading("Coordinate & DEM Settings");
-                if ui.checkbox(&mut self.auto_utm, "Auto WGS84 UTM EPSG").changed() {
-                    self.update_auto_epsg();
-                }
-
-                egui::Grid::new("settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                    ui.label("Output EPSG Code:");
-                    ui.add_enabled(!self.auto_utm, egui::TextEdit::singleline(&mut self.epsg_text).desired_width(110.0));
-                    ui.end_row();
-                    ui.label("Max Zoom (auto-fallback):");
-                    ui.add(egui::DragValue::new(&mut self.zoom).range(10..=18));
-                    ui.end_row();
-                    ui.label("Grid Step (px):");
-                    ui.add(egui::DragValue::new(&mut self.step).range(1..=16));
-                    ui.end_row();
-                    ui.label("Surface Name:");
-                    ui.add(egui::TextEdit::singleline(&mut self.surf_name).desired_width(110.0));
-                    ui.end_row();
-                });
-
-                ui.separator();
-                ui.heading("Output LandXML File");
-                ui.add(egui::TextEdit::singleline(&mut self.out_path).desired_width(f32::INFINITY));
-                if ui.button("Browse...").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("LandXML Files", &["xml"])
-                        .set_file_name("Mapterhorn_Surface.xml")
-                        .save_file()
-                    {
-                        self.out_path = path.to_string_lossy().into_owned();
-                    }
-                }
-
-                ui.add_space(6.0);
-                if ui.add_enabled(!self.is_exporting, egui::Button::new("Fetch DEM & Export LandXML").min_size(egui::vec2(f32::INFINITY, 28.0))).clicked() {
-                    self.start_export(ui.ctx().clone());
-                }
-                if ui.add(egui::Button::new("Open File in Open CAD Studio").min_size(egui::vec2(f32::INFINITY, 26.0))).clicked() {
-                    self.launch_ocs();
-                }
-
-                ui.add_space(6.0);
-                ui.add(egui::ProgressBar::new(self.progress).show_percentage());
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-                    for line in &self.logs {
-                        ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap());
-                    }
-                });
+        egui::Panel::left("controls").exact_size(340.0).show(ui, |ui| {
+            ui.heading("Map & Coverage Controls");
+            ui.label("• Left-drag: Pan | Scroll: Zoom");
+            ui.label("• Right-drag (or Shift+Left): Select area");
+            ui.checkbox(&mut self.show_coverage, "Show High-Res Coverage (zoom <= 11)");
+            ui.horizontal(|ui| {
+                ui.label("Source Filter (e.g. nz):");
+                ui.add(egui::TextEdit::singleline(&mut self.source_filter).desired_width(90.0));
             });
+            ui.add_space(4.0);
+            ui.monospace(format!(
+                "W: {:.5}, S: {:.5}\nE: {:.5}, N: {:.5} (EPSG {})",
+                self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat, self.epsg_text
+            ));
+
+            ui.separator();
+            ui.heading("Coordinate & DEM Settings");
+            if ui.checkbox(&mut self.auto_utm, "Auto WGS84 UTM EPSG").changed() {
+                self.update_auto_epsg();
+            }
+
+            egui::Grid::new("settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label("Output EPSG Code:");
+                ui.add_enabled(!self.auto_utm, egui::TextEdit::singleline(&mut self.epsg_text).desired_width(110.0));
+                ui.end_row();
+                ui.label("Max Zoom (auto-fallback):");
+                ui.add(egui::DragValue::new(&mut self.zoom).range(10..=18));
+                ui.end_row();
+                ui.label("Grid Step (px):");
+                ui.add(egui::DragValue::new(&mut self.step).range(1..=16));
+                ui.end_row();
+                ui.label("Surface Name:");
+                ui.add(egui::TextEdit::singleline(&mut self.surf_name).desired_width(110.0));
+                ui.end_row();
+            });
+
+            ui.separator();
+            ui.heading("Output LandXML File");
+            ui.add(egui::TextEdit::singleline(&mut self.out_path).desired_width(f32::INFINITY));
+            if ui.button("Browse...").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("LandXML Files", &["xml"])
+                    .set_file_name("Mapterhorn_Surface.xml")
+                    .save_file()
+                {
+                    self.out_path = path.to_string_lossy().into_owned();
+                }
+            }
+
+            ui.add_space(6.0);
+            if ui.add_enabled(!self.is_exporting, egui::Button::new("Fetch DEM & Export LandXML").min_size(egui::vec2(f32::INFINITY, 28.0))).clicked() {
+                self.start_export(ui.ctx().clone());
+            }
+            if ui.add(egui::Button::new("Open File in Open CAD Studio").min_size(egui::vec2(f32::INFINITY, 26.0))).clicked() {
+                self.launch_ocs();
+            }
+
+            ui.add_space(6.0);
+            ui.add(egui::ProgressBar::new(self.progress).show_percentage());
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                for line in &self.logs {
+                    ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap());
+                }
+            });
+        });
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -346,9 +415,29 @@ impl eframe::App for MapterhornApp {
             let mut bbox_changed = false;
             let drag_start = &mut self.drag_start;
             let bbox = &mut self.bbox;
+            let show_cov = self.show_coverage && self.map_memory.zoom() <= 11.5;
+            let filter_str = self.source_filter.trim().to_lowercase();
+            let polys_arc = Arc::clone(&self.coverage_polys);
 
             let map = Map::new(Some(&mut self.tiles), &mut self.map_memory, self.map_center);
             map.show(ui, |ui, response, projector, _memory| {
+                if show_cov {
+                    if let Ok(polys) = polys_arc.lock() {
+                        let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(30, 136, 229));
+                        for poly in polys.iter() {
+                            if !filter_str.is_empty() && !poly.source_id.to_lowercase().contains(&filter_str) {
+                                continue;
+                            }
+                            let pts: Vec<egui::Pos2> = poly.ring.iter()
+                                .map(|&(lon, lat)| projector.project(lon_lat(lon, lat)).to_pos2())
+                                .collect();
+                            if pts.len() >= 3 {
+                                ui.painter().add(egui::Shape::closed_line(pts, stroke));
+                            }
+                        }
+                    }
+                }
+
                 let shift_held = ui.input(|i| i.modifiers.shift);
                 let secondary_down = ui.input(|i| i.pointer.secondary_down());
                 let primary_down = ui.input(|i| i.pointer.primary_down());
@@ -377,13 +466,7 @@ impl eframe::App for MapterhornApp {
                 let tl = projector.project(lon_lat(bbox.min_lon, bbox.max_lat));
                 let br = projector.project(lon_lat(bbox.max_lon, bbox.min_lat));
                 let rect = egui::Rect::from_two_pos(tl.to_pos2(), br.to_pos2());
-                ui.painter().rect(
-                    rect,
-                    0.0,
-                    egui::Color32::from_rgba_unmultiplied(230, 57, 70, 25),
-                    egui::Stroke::new(2.0, egui::Color32::from_rgb(230, 57, 70)),
-                    egui::StrokeKind::Middle,
-                );
+                ui.painter().rect(rect, 0.0, egui::Color32::from_rgba_unmultiplied(230, 57, 70, 25), egui::Stroke::new(2.0, egui::Color32::from_rgb(230, 57, 70)), egui::StrokeKind::Middle);
             });
 
             if bbox_changed {
@@ -395,15 +478,8 @@ impl eframe::App for MapterhornApp {
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Mapterhorn OSM -> LandXML (Open CAD Studio)")
-            .with_inner_size([1080.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Mapterhorn OSM -> LandXML (Open CAD Studio)").with_inner_size([1080.0, 720.0]),
         ..Default::default()
     };
-
-    eframe::run_native(
-        "Mapterhorn OSM -> LandXML",
-        options,
-        Box::new(|cc| Ok(Box::new(MapterhornApp::new(cc)))),
-    )
+    eframe::run_native("Mapterhorn OSM -> LandXML", options, Box::new(|cc| Ok(Box::new(MapterhornApp::new(cc)))))
 }
