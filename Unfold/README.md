@@ -1,4 +1,5 @@
 # Paper Model Unfolder (Open CAD Studio plugin)
+- License - GNU General Public License v3.0
 
 Built for Open CAD Studio v2026.52. For another release, change both `tag = "..."` lines in
 Cargo.toml, set the `document` rev to the one in that release's Cargo.toml, set `api_version`
