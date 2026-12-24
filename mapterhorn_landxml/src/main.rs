@@ -3,12 +3,14 @@
 mod attribution;
 mod coverage;
 mod dem_engine;
+mod geotiff_writer;
 mod landxml_writer;
 
 use attribution::{fetch_attribution_catalog, write_attribution_txt, SourceMeta};
 use coverage::{fetch_global_coverage_z4, find_sources_for_bbox, CoveragePolygon};
 use dem_engine::{fetch_and_reproject_dem, get_wgs84_utm_epsg, BBox};
 use eframe::egui;
+use geotiff_writer::write_hillshade_geotiff;
 use landxml_writer::write_landxml_surface;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -55,7 +57,11 @@ struct MapterhornApp {
     zoom: u32,
     step: usize,
     surf_name: String,
+
+    export_landxml: bool,
     out_path: String,
+    export_hillshade: bool,
+    hillshade_path: String,
 
     is_exporting: bool,
     progress: f32,
@@ -76,10 +82,8 @@ impl MapterhornApp {
         };
 
         let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-        let default_out = desktop
-            .join("Mapterhorn_Surface.xml")
-            .to_string_lossy()
-            .into_owned();
+        let default_out = desktop.join("Mapterhorn_Surface.xml").to_string_lossy().into_owned();
+        let default_tif = desktop.join("Mapterhorn_Hillshade.tif").to_string_lossy().into_owned();
 
         let coverage_polys = Arc::new(Mutex::new(Vec::new()));
         let attr_catalog = Arc::new(Mutex::new(HashMap::new()));
@@ -133,7 +137,10 @@ impl MapterhornApp {
             zoom: 15,
             step: 2,
             surf_name: "Mapterhorn_EG".to_string(),
+            export_landxml: true,
             out_path: default_out,
+            export_hillshade: false,
+            hillshade_path: default_tif,
             is_exporting: false,
             progress: 0.0,
             logs: vec!["Ready. Loading coverage & attribution metadata...".to_string()],
@@ -188,10 +195,7 @@ impl MapterhornApp {
                                 max_lat: lat + 0.006,
                             };
                             self.update_auto_epsg();
-                            self.log(format!(
-                                "Moved to {:.4}, {:.4} (EPSG {})",
-                                lat, lon, self.epsg_text
-                            ));
+                            self.log(format!("Moved to {:.4}, {:.4} (EPSG {})", lat, lon, self.epsg_text));
                             return;
                         }
                     }
@@ -209,11 +213,7 @@ impl MapterhornApp {
         }
 
         let abs_path = fs::canonicalize(&out_path).unwrap_or(out_path);
-        let clean_path = abs_path
-            .to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .to_string();
-
+        let clean_path = abs_path.to_string_lossy().trim_start_matches(r"\\?\").to_string();
         let cmd_str = format!(r#"LANDXMLIMPORT "{clean_path}""#);
         if let Ok(mut cb) = arboard::Clipboard::new() {
             let _ = cb.set_text(cmd_str.clone());
@@ -234,6 +234,11 @@ impl MapterhornApp {
     }
 
     fn start_export(&mut self, ctx: egui::Context) {
+        if !self.export_landxml && !self.export_hillshade {
+            self.log("ERROR: Select at least one output format (LandXML or Hillshade GeoTIFF).");
+            return;
+        }
+
         let epsg: u32 = match self.epsg_text.trim().parse() {
             Ok(v) => v,
             Err(_) => {
@@ -242,9 +247,17 @@ impl MapterhornApp {
             }
         };
 
-        let out_str = self.out_path.trim().to_string();
-        if out_str.is_empty() {
-            self.log("ERROR: Choose an output file path.");
+        let do_xml = self.export_landxml;
+        let xml_str = self.out_path.trim().to_string();
+        let do_tif = self.export_hillshade;
+        let tif_str = self.hillshade_path.trim().to_string();
+
+        if do_xml && xml_str.is_empty() {
+            self.log("ERROR: Choose an output LandXML file path.");
+            return;
+        }
+        if do_tif && tif_str.is_empty() {
+            self.log("ERROR: Choose an output Hillshade GeoTIFF path.");
             return;
         }
 
@@ -282,22 +295,41 @@ impl MapterhornApp {
                     ctx.request_repaint();
                 },
             )
-            .and_then(|grid| {
-                let pts = grid.rows * grid.cols;
-                let _ = tx.send(WorkerMsg::Log(format!("Writing LandXML TIN ({pts} pts)...")));
-                ctx.request_repaint();
+            .and_then(|(grid, mosaic)| {
+                let mut ref_path = PathBuf::new();
 
-                let xml_path = PathBuf::from(&out_str);
-                write_landxml_surface(&xml_path, &surf_name, epsg, &grid)?;
+                if do_xml {
+                    let pts = grid.rows * grid.cols;
+                    let _ = tx.send(WorkerMsg::Log(format!("Writing LandXML TIN ({pts} pts)...")));
+                    ctx.request_repaint();
+                    let xml_path = PathBuf::from(&xml_str);
+                    write_landxml_surface(&xml_path, &surf_name, epsg, &grid)?;
+                    let _ = tx.send(WorkerMsg::Log(format!("Saved LandXML (EPSG:{epsg}): {xml_str}")));
+                    ref_path = xml_path;
+                }
+
+                if do_tif {
+                    let _ = tx.send(WorkerMsg::Log(format!(
+                        "Generating Hillshade GeoTIFF ({}x{} px)...",
+                        grid.cols, grid.rows
+                    )));
+                    ctx.request_repaint();
+                    let tif_path = PathBuf::from(&tif_str);
+                    write_hillshade_geotiff(&tif_path, bbox, epsg, grid.rows, grid.cols, &mosaic)?;
+                    let _ = tx.send(WorkerMsg::Log(format!("Saved Hillshade GeoTIFF (EPSG:{epsg}): {tif_str}")));
+                    if ref_path.as_os_str().is_empty() {
+                        ref_path = tif_path;
+                    }
+                }
 
                 let polys = polys_arc.lock().map(|g| g.clone()).unwrap_or_default();
                 let catalog = cat_arc.lock().map(|g| g.clone()).unwrap_or_default();
                 let matched = find_sources_for_bbox(&polys, bbox);
-                let attr_path = write_attribution_txt(&xml_path, bbox, zoom, &matched, &catalog)?;
+                let attr_path = write_attribution_txt(&ref_path, bbox, zoom, &matched, &catalog)?;
 
                 let _ = tx.send(WorkerMsg::Log(format!("Saved Attribution: {attr_path}")));
                 let _ = tx.send(WorkerMsg::Progress(1.0));
-                Ok(format!("Saved LandXML (EPSG:{epsg}): {out_str}"))
+                Ok("All selected exports finished.".to_string())
             });
 
             let _ = tx.send(WorkerMsg::Finished(res));
@@ -320,10 +352,7 @@ impl eframe::App for MapterhornApp {
                     WorkerMsg::Finished(res) => {
                         done = true;
                         match res {
-                            Ok(ok_msg) => {
-                                self.logs.push("Export complete!".to_string());
-                                self.logs.push(ok_msg);
-                            }
+                            Ok(ok_msg) => self.logs.push(ok_msg),
                             Err(err_msg) => self.logs.push(format!("ERROR: {err_msg}")),
                         }
                     }
@@ -337,14 +366,12 @@ impl eframe::App for MapterhornApp {
 
         egui::Panel::left("controls").exact_size(340.0).show(ui, |ui| {
             ui.heading("Map & Coverage Controls");
-            ui.label("• Left-drag: Pan | Scroll: Zoom");
-            ui.label("• Right-drag (or Shift+Left): Select area");
+            ui.label("• Left-drag: Pan | Scroll: Zoom | Right-drag: Select");
             ui.checkbox(&mut self.show_coverage, "Show High-Res Coverage (zoom <= 11)");
             ui.horizontal(|ui| {
                 ui.label("Source Filter (e.g. nz):");
                 ui.add(egui::TextEdit::singleline(&mut self.source_filter).desired_width(90.0));
             });
-            ui.add_space(4.0);
             ui.monospace(format!(
                 "W: {:.5}, S: {:.5}\nE: {:.5}, N: {:.5} (EPSG {})",
                 self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat, self.epsg_text
@@ -356,7 +383,7 @@ impl eframe::App for MapterhornApp {
                 self.update_auto_epsg();
             }
 
-            egui::Grid::new("settings_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("settings_grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                 ui.label("Output EPSG Code:");
                 ui.add_enabled(!self.auto_utm, egui::TextEdit::singleline(&mut self.epsg_text).desired_width(110.0));
                 ui.end_row();
@@ -372,29 +399,33 @@ impl eframe::App for MapterhornApp {
             });
 
             ui.separator();
-            ui.heading("Output LandXML File");
-            ui.add(egui::TextEdit::singleline(&mut self.out_path).desired_width(f32::INFINITY));
-            if ui.button("Browse...").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("LandXML Files", &["xml"])
-                    .set_file_name("Mapterhorn_Surface.xml")
-                    .save_file()
-                {
+            ui.checkbox(&mut self.export_landxml, egui::RichText::new("Output LandXML File").strong());
+            ui.add_enabled(self.export_landxml, egui::TextEdit::singleline(&mut self.out_path).desired_width(f32::INFINITY));
+            if ui.add_enabled(self.export_landxml, egui::Button::new("Browse LandXML...")).clicked() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("LandXML Files", &["xml"]).set_file_name("Mapterhorn_Surface.xml").save_file() {
                     self.out_path = path.to_string_lossy().into_owned();
                 }
             }
 
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.export_hillshade, egui::RichText::new("Output Hillshade GeoTIFF").strong());
+            ui.add_enabled(self.export_hillshade, egui::TextEdit::singleline(&mut self.hillshade_path).desired_width(f32::INFINITY));
+            if ui.add_enabled(self.export_hillshade, egui::Button::new("Browse GeoTIFF...")).clicked() {
+                if let Some(path) = rfd::FileDialog::new().add_filter("GeoTIFF Files", &["tif", "tiff"]).set_file_name("Mapterhorn_Hillshade.tif").save_file() {
+                    self.hillshade_path = path.to_string_lossy().into_owned();
+                }
+            }
+
             ui.add_space(6.0);
-            if ui.add_enabled(!self.is_exporting, egui::Button::new("Fetch DEM & Export LandXML").min_size(egui::vec2(f32::INFINITY, 28.0))).clicked() {
+            if ui.add_enabled(!self.is_exporting, egui::Button::new("Fetch DEM & Export Selected").min_size(egui::vec2(f32::INFINITY, 28.0))).clicked() {
                 self.start_export(ui.ctx().clone());
             }
             if ui.add(egui::Button::new("Open File in Open CAD Studio").min_size(egui::vec2(f32::INFINITY, 26.0))).clicked() {
                 self.launch_ocs();
             }
 
-            ui.add_space(6.0);
-            ui.add(egui::ProgressBar::new(self.progress).show_percentage());
             ui.add_space(4.0);
+            ui.add(egui::ProgressBar::new(self.progress).show_percentage());
             egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
                 for line in &self.logs {
                     ui.add(egui::Label::new(egui::RichText::new(line).monospace()).wrap());
@@ -428,9 +459,7 @@ impl eframe::App for MapterhornApp {
                             if !filter_str.is_empty() && !poly.source_id.to_lowercase().contains(&filter_str) {
                                 continue;
                             }
-                            let pts: Vec<egui::Pos2> = poly.ring.iter()
-                                .map(|&(lon, lat)| projector.project(lon_lat(lon, lat)).to_pos2())
-                                .collect();
+                            let pts: Vec<egui::Pos2> = poly.ring.iter().map(|&(lon, lat)| projector.project(lon_lat(lon, lat)).to_pos2()).collect();
                             if pts.len() >= 3 {
                                 ui.painter().add(egui::Shape::closed_line(pts, stroke));
                             }
@@ -448,12 +477,7 @@ impl eframe::App for MapterhornApp {
                     } else if secondary_down || (shift_held && primary_down) {
                         if let Some(start) = *drag_start {
                             let curr = projector.unproject(pointer_pos.to_vec2());
-                            *bbox = BBox {
-                                min_lon: start.x().min(curr.x()),
-                                min_lat: start.y().min(curr.y()),
-                                max_lon: start.x().max(curr.x()),
-                                max_lat: start.y().max(curr.y()),
-                            };
+                            *bbox = BBox { min_lon: start.x().min(curr.x()), min_lat: start.y().min(curr.y()), max_lon: start.x().max(curr.x()), max_lat: start.y().max(curr.y()) };
                             bbox_changed = true;
                         }
                     } else {
@@ -478,7 +502,7 @@ impl eframe::App for MapterhornApp {
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Mapterhorn OSM -> LandXML (Open CAD Studio)").with_inner_size([1080.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Mapterhorn OSM -> LandXML & Hillshade").with_inner_size([1080.0, 740.0]),
         ..Default::default()
     };
     eframe::run_native("Mapterhorn OSM -> LandXML", options, Box::new(|cc| Ok(Box::new(MapterhornApp::new(cc)))))

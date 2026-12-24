@@ -22,6 +22,8 @@ pmtiles = { version = "0.28", features = ["http-async", "reqwest-default"] }
 mvt-reader = "2.2"
 tokio = { version = "1.44", features = ["rt", "rt-multi-thread"] }
 geo-types = "0.7"
+tiff = "0.9"
+
 
 [profile.release]
 opt-level = 3

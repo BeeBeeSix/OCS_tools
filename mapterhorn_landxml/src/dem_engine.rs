@@ -24,7 +24,38 @@ pub struct DemGrid {
     pub elevations: Vec<f32>,
 }
 
-/// Compute the WGS84 UTM EPSG code (32601-32660 North, 32701-32760 South).
+pub struct DemMosaic {
+    pub data: Vec<f32>,
+    pub rows: usize,
+    pub cols: usize,
+    pub tl_min_x: f64,
+    pub tl_max_y: f64,
+    pub px_w: f64,
+    pub px_h: f64,
+}
+
+impl DemMosaic {
+    pub fn sample_bilinear(&self, x_3857: f64, y_3857: f64) -> f32 {
+        let fx = ((x_3857 - self.tl_min_x) / self.px_w - 0.5).clamp(0.0, (self.cols - 1) as f64);
+        let fy = ((self.tl_max_y - y_3857) / self.px_h - 0.5).clamp(0.0, (self.rows - 1) as f64);
+        let c0 = fx.floor() as usize;
+        let r0 = fy.floor() as usize;
+        let c1 = (c0 + 1).min(self.cols - 1);
+        let r1 = (r0 + 1).min(self.rows - 1);
+        let dx = (fx - c0 as f64) as f32;
+        let dy = (fy - r0 as f64) as f32;
+
+        let v00 = self.data[r0 * self.cols + c0];
+        let v10 = self.data[r0 * self.cols + c1];
+        let v01 = self.data[r1 * self.cols + c0];
+        let v11 = self.data[r1 * self.cols + c1];
+
+        let top = v00 * (1.0 - dx) + v10 * dx;
+        let bot = v01 * (1.0 - dx) + v11 * dx;
+        top * (1.0 - dy) + bot * dy
+    }
+}
+
 pub fn get_wgs84_utm_epsg(lon: f64, lat: f64) -> u32 {
     let zone = (((lon + 180.0) / 6.0).floor() as i32 + 1).clamp(1, 60) as u32;
     if lat >= 0.0 {
@@ -34,7 +65,6 @@ pub fn get_wgs84_utm_epsg(lon: f64, lat: f64) -> u32 {
     }
 }
 
-/// Convert WGS84 (lon, lat) to XYZ tile indices at zoom z.
 pub fn lon_lat_to_tile(lon: f64, lat: f64, z: u32) -> (u32, u32) {
     let n = (1u64 << z) as f64;
     let x = ((lon + 180.0) / 360.0 * n).floor() as i64;
@@ -45,7 +75,6 @@ pub fn lon_lat_to_tile(lon: f64, lat: f64, z: u32) -> (u32, u32) {
     (x.clamp(0, max_idx) as u32, y.clamp(0, max_idx) as u32)
 }
 
-/// Return (min_x, min_y, max_x, max_y) in EPSG:3857 meters for tile (z, x, y).
 pub fn tile_bounds_3857(z: u32, x: u32, y: u32) -> (f64, f64, f64, f64) {
     let n = (1u64 << z) as f64;
     let tile_span = (2.0 * EARTH_HALF_CIRCUMFERENCE) / n;
@@ -56,7 +85,6 @@ pub fn tile_bounds_3857(z: u32, x: u32, y: u32) -> (f64, f64, f64, f64) {
     (min_x, min_y, max_x, max_y)
 }
 
-/// Decode 512x512 Terrarium RGB WebP bytes into a flat row-major f32 elevation buffer.
 fn decode_terrarium_webp(webp_bytes: &[u8]) -> Result<Vec<f32>, String> {
     let img = ImageReader::new(Cursor::new(webp_bytes))
         .with_guessed_format()
@@ -73,7 +101,6 @@ fn decode_terrarium_webp(webp_bytes: &[u8]) -> Result<Vec<f32>, String> {
     }
     Ok(elev)
 }
-
 fn try_download_zoom<F>(
     client: &Client,
     bbox: BBox,
@@ -99,10 +126,7 @@ where
     for ty in y_min..=y_max {
         for tx in x_min..=x_max {
             let url = format!("{TILE_HOST}/{z}/{tx}/{ty}.webp");
-            let resp = client
-                .get(&url)
-                .send()
-                .map_err(|e| format!("HTTP request failed: {e}"))?;
+            let resp = client.get(&url).send().map_err(|e| format!("HTTP request failed: {e}"))?;
 
             if resp.status() == StatusCode::NOT_FOUND {
                 return Ok(None);
@@ -111,14 +135,11 @@ where
                 return Err(format!("Tile HTTP error {}: {url}", resp.status()));
             }
 
-            let bytes = resp
-                .bytes()
-                .map_err(|e| format!("Failed reading tile bytes: {e}"))?;
+            let bytes = resp.bytes().map_err(|e| format!("Failed reading tile bytes: {e}"))?;
             let tile_elev = decode_terrarium_webp(&bytes)?;
 
             let r_off = (ty - y_min) as usize * tile_size;
             let c_off = (tx - x_min) as usize * tile_size;
-
             for r in 0..tile_size {
                 let src_start = r * tile_size;
                 let dst_start = (r_off + r) * total_cols + c_off;
@@ -131,18 +152,14 @@ where
         }
     }
 
-    Ok(Some((
-        mosaic, total_rows, total_cols, x_min, y_min, x_max, y_max,
-    )))
+    Ok(Some((mosaic, total_rows, total_cols, x_min, y_min, x_max, y_max)))
 }
 
-fn build_target_proj(epsg: u32) -> Result<Proj, String> {
+pub fn build_target_proj(epsg: u32) -> Result<Proj, String> {
     if let Some(def) = crs_definitions::from_code(epsg as u16) {
         return Proj::from_proj_string(def.proj4)
             .map_err(|e| format!("Failed to initialize EPSG:{epsg}: {e}"));
     }
-
-    // Fallback synthesis for standard WGS84 UTM codes (32601..32660, 32701..32760)
     if (32601..=32660).contains(&epsg) {
         let zone = epsg - 32600;
         let p = format!("+proj=utm +zone={zone} +datum=WGS84 +units=m +no_defs");
@@ -153,11 +170,10 @@ fn build_target_proj(epsg: u32) -> Result<Proj, String> {
         let p = format!("+proj=utm +zone={zone} +south +datum=WGS84 +units=m +no_defs");
         return Proj::from_proj_string(&p).map_err(|e| format!("UTM init error: {e}"));
     }
-
     Err(format!("Unknown or unsupported EPSG code: {epsg}"))
 }
 
-fn lonlat_to_3857(lon: f64, lat: f64) -> (f64, f64) {
+pub fn lonlat_to_3857(lon: f64, lat: f64) -> (f64, f64) {
     let x = EARTH_HALF_CIRCUMFERENCE * (lon / 180.0);
     let lat_rad = lat.clamp(-85.05112878, 85.05112878).to_radians();
     let y = EARTH_HALF_CIRCUMFERENCE
@@ -166,7 +182,6 @@ fn lonlat_to_3857(lon: f64, lat: f64) -> (f64, f64) {
     (x, y)
 }
 
-
 pub fn fetch_and_reproject_dem<P, L>(
     bbox: BBox,
     zoom: u32,
@@ -174,7 +189,7 @@ pub fn fetch_and_reproject_dem<P, L>(
     target_epsg: u32,
     mut progress_cb: P,
     mut log_cb: L,
-) -> Result<DemGrid, String>
+) -> Result<(DemGrid, DemMosaic), String>
 where
     P: FnMut(f32),
     L: FnMut(&str),
@@ -195,17 +210,11 @@ where
             result = Some(data);
             break;
         }
-        log_cb(&format!(
-            "Zoom {z_try} returned 404 (no high-res coverage), stepping down..."
-        ));
+        log_cb(&format!("Zoom {z_try} returned 404, stepping down..."));
     }
 
     let (mosaic, total_rows, total_cols, x_min, y_min, x_max, y_max) = result
         .ok_or_else(|| "No Mapterhorn tiles found for this bounding box down to zoom 10.".to_string())?;
-
-    if active_zoom != zoom {
-        log_cb(&format!("Using fallback zoom {active_zoom}."));
-    }
 
     let (tl_min_x, _, _, tl_max_y) = tile_bounds_3857(active_zoom, x_min, y_min);
     let (_, br_min_y, br_max_x, _) = tile_bounds_3857(active_zoom, x_max, y_max);
@@ -240,9 +249,7 @@ where
     }
 
     let total_pts = rows * cols;
-    log_cb(&format!(
-        "Reprojecting {total_pts} points to EPSG:{target_epsg}..."
-    ));
+    log_cb(&format!("Reprojecting {total_pts} points to EPSG:{target_epsg}..."));
 
     let src_3857 = Proj::from_proj_string(
         "+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +no_defs",
@@ -268,12 +275,8 @@ where
         }
     }
 
-    progress_cb(0.85);
-    Ok(DemGrid {
-        rows,
-        cols,
-        northings,
-        eastings,
-        elevations,
-    })
+    progress_cb(0.80);
+    let dem_grid = DemGrid { rows, cols, northings, eastings, elevations };
+    let dem_mosaic = DemMosaic { data: mosaic, rows: total_rows, cols: total_cols, tl_min_x, tl_max_y, px_w, px_h };
+    Ok((dem_grid, dem_mosaic))
 }
