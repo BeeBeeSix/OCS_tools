@@ -18,6 +18,6 @@
   "contours_path": "F:\\GIS-DATA\\KERIKERI_2m_G_1m.dxf",
   "export_ortho": true,
   "ortho_url": "https://tiles-cdn.koordinates.com/services;key=46d82432f7c34b909332d8c2241eca53/tiles/v4/set=4758/EPSG:3857/{z}/{x}/{y}.png",
-  "ortho_pixel_m": 2.0,
-  "ortho_path": "F:\\GIS-DATA\\KERIKERI0p3m_Bathy.tif"
+  "ortho_pixel_m": 2.5,
+  "ortho_path": "F:\\GIS-DATA\\KERIKERI-2mA_Bathy.tif"
 }

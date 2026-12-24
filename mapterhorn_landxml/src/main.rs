@@ -15,6 +15,8 @@ use coverage::{fetch_global_coverage_z4, CoveragePolygon};
 use dem_engine::{build_target_proj, get_auto_epsg, lonlat_to_3857, split_bbox_into_tiles, BBox};
 use eframe::egui;
 use export_worker::{spawn_export_worker, ExportParams, WorkerMsg};
+use ortho_tiles::split_ortho_tiles;
+
 use presets::{
     load_or_create_ortho_presets, prefs_file_path, BaseMapKind, CustomBaseSource, OrthoPreset,
     UserPrefs,
@@ -246,10 +248,14 @@ impl MapterhornApp {
                     ui.label("Source Filter:");
                     ui.add(egui::TextEdit::singleline(&mut self.source_filter).desired_width(80.0));
                 });
-
-                let (jobs, res_m, max_m) = split_bbox_into_tiles(self.bbox, self.zoom, self.step);
-                ui.monospace(format!("BBox: {:.4},{:.4} -> {:.4},{:.4}\nDEM Res: ~{:.2}m | Max Tile: {:.0}km | Tiles: {}", self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat, res_m, max_m / 1000.0, jobs.len()));
-
+                let (dem_jobs, res_m, max_m) = split_bbox_into_tiles(self.bbox, self.zoom, self.step);
+                let (ort_jobs, ort_z, ort_max_m) = split_ortho_tiles(self.bbox, self.ortho_pixel_m);
+                ui.monospace(format!(
+                    "BBox: {:.4},{:.4} -> {:.4},{:.4}\nDEM: ~{:.2}m | Max {:.1}km | Tiles: {}\nOrtho (z{}): {:.2}m | Max {:.1}km | Tiles: {}",
+                    self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat,
+                    res_m, max_m / 1000.0, dem_jobs.len(),
+                    ort_z, self.ortho_pixel_m, ort_max_m / 1000.0, ort_jobs.len()
+                ));
                 ui.separator();
                 if ui.checkbox(&mut self.auto_utm, "Auto EPSG (NZTM 2193 / UTM)").changed() { self.update_auto_epsg(); }
                 egui::Grid::new("settings_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -434,6 +440,12 @@ impl eframe::App for MapterhornApp {
             let bbox = &mut self.bbox;
             let cursor_ll = &mut self.cursor_ll;
             let (zoom_val, step_val) = (self.zoom, self.step);
+            let ort_px_val = self.ortho_pixel_m;
+            let ortho_only = self.export_ortho
+                && !(self.export_landxml
+                    || self.export_hillshade
+                    || self.export_color_relief
+                    || self.export_contours);
             let show_cov = self.show_coverage && self.map_memory.zoom() <= 11.5;
             let filter_str = self.source_filter.trim().to_lowercase();
             let polys_arc = Arc::clone(&self.coverage_polys);
@@ -494,7 +506,11 @@ impl eframe::App for MapterhornApp {
                     egui::StrokeKind::Middle,
                 );
 
-                let (p_jobs, _, _) = split_bbox_into_tiles(*bbox, zoom_val, step_val);
+                let p_jobs = if ortho_only {
+                    split_ortho_tiles(*bbox, ort_px_val).0
+                } else {
+                    split_bbox_into_tiles(*bbox, zoom_val, step_val).0
+                };
                 if p_jobs.len() > 1 {
                     let gs = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(230, 57, 70, 140));
                     for j in &p_jobs {
