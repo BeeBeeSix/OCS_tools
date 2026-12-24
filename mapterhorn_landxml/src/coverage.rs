@@ -95,14 +95,11 @@ fn push_exterior_ring(
         });
     }
 }
-
 fn maybe_gunzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut decoder = GzDecoder::new(bytes);
         let mut out = Vec::new();
-        decoder
-            .read_to_end(&mut out)
-            .map_err(|e| format!("Gzip decode error: {e}"))?;
+        decoder.read_to_end(&mut out).map_err(|e| format!("Gzip error: {e}"))?;
         Ok(out)
     } else {
         Ok(bytes.to_vec())
@@ -113,7 +110,7 @@ async fn load_from_pmtiles_url(client: Client, url: &str) -> Result<Vec<Coverage
     let backend = HttpBackend::try_from(client, url).map_err(|e| e.to_string())?;
     let reader = AsyncPmTilesReader::try_from_source(backend)
         .await
-        .map_err(|e| format!("PMTiles header error ({url}): {e}"))?;
+        .map_err(|e| format!("PMTiles error ({url}): {e}"))?;
 
     let z = reader.get_header().max_zoom.min(3);
     let dim = 1u32 << z;

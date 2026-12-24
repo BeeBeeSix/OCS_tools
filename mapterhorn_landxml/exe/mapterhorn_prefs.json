@@ -1,0 +1,23 @@
+{
+  "base_map": "Osm",
+  "auto_utm": true,
+  "epsg_text": "2193",
+  "zoom": 17,
+  "step": 4,
+  "min_rl": 0.0,
+  "mask_flat_water": false,
+  "surf_name": "Mapterhorn_EG",
+  "export_landxml": false,
+  "out_path": "C:\\Users\\bkd6b\\OneDrive\\Desktop\\Mapterhorn_Surface.xml",
+  "export_hillshade": false,
+  "hillshade_path": "F:\\GIS-DATA\\KERIKERI2m.tif",
+  "export_color_relief": false,
+  "color_relief_path": "F:\\GIS-DATA\\KERIKERI2mCR.tif",
+  "export_contours": false,
+  "contour_interval": 1.0,
+  "contours_path": "F:\\GIS-DATA\\KERIKERI_2m_G_1m.dxf",
+  "export_ortho": true,
+  "ortho_url": "https://tiles-cdn.koordinates.com/services;key=46d82432f7c34b909332d8c2241eca53/tiles/v4/set=4758/EPSG:3857/{z}/{x}/{y}.png",
+  "ortho_pixel_m": 2.0,
+  "ortho_path": "F:\\GIS-DATA\\KERIKERI0p3m_Bathy.tif"
+}

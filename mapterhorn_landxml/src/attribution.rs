@@ -44,19 +44,19 @@ pub fn fetch_attribution_catalog() -> Result<HashMap<String, SourceMeta>, String
 }
 
 pub fn write_attribution_txt(
-    xml_path: &Path,
+    ref_path: &Path,
     bbox: BBox,
     active_zoom: u32,
     matched_ids: &[String],
     catalog: &HashMap<String, SourceMeta>,
 ) -> Result<String, String> {
-    let stem = xml_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Surface");
-    let txt_path = xml_path.with_file_name(format!("{stem}_Attribution.txt"));
+    let stem = ref_path.file_stem().and_then(|s| s.to_str()).unwrap_or("Surface");
+    let txt_path = ref_path.with_file_name(format!("{stem}_Attribution.txt"));
 
     let mut out = String::new();
     out.push_str("ELEVATION DATA ATTRIBUTION\n");
     out.push_str("===========================\n");
-    out.push_str("Provider: © Mapterhorn (https://mapterhorn.com/attribution/)\n");
+    out.push_str("Provider: © Mapterhorn (https://mapterhorn.com)\n");
     out.push_str(&format!(
         "Export BBox (WGS84): W {:.5}, S {:.5}, E {:.5}, N {:.5} | Tile Zoom: z{}\n\n",
         bbox.min_lon, bbox.min_lat, bbox.max_lon, bbox.max_lat, active_zoom
@@ -67,7 +67,6 @@ pub fn write_attribution_txt(
         ids.push("glo30".to_string());
     }
 
-    // Sort highest resolution (smallest meter pixel size) first
     ids.sort_by(|a, b| {
         let ra = catalog.get(a).and_then(|m| m.resolution).unwrap_or(999.0);
         let rb = catalog.get(b).and_then(|m| m.resolution).unwrap_or(999.0);
