@@ -1,4 +1,7 @@
 UPDATES:
+24.12.2026 14:00  - Add Hillshade Output (GeoTiff):
+<img width="651" height="387" alt="image" src="https://github.com/user-attachments/assets/9770b2d2-cf1e-4582-bd72-60a8a2e5bc9d" />
+
 24.12.2026 12:00  - Add low Level Extents:
 <img width="750" height="420" alt="image" src="https://github.com/user-attachments/assets/67fe2fd1-e393-49de-bea7-196da1442857" />
 
