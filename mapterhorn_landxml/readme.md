@@ -1,4 +1,8 @@
 UPDATES:
+24.12.2026 20:20  - Add custom Maps from a json file:
+
+<img width="666" height="285" alt="image" src="https://github.com/user-attachments/assets/ad460155-084b-4cc0-bcf9-33e194ee3813" />
+
 24.12.2026 18:00  - Add ElevationShade, Contours, Custom XYZ/resolution,  3 options BaseMaps (osm/topo/aerial), prefs.settings, MapInfo
 
 <img width="1463" height="421" alt="image" src="https://github.com/user-attachments/assets/ff3955f9-6f8e-4d37-b39c-b6ee5479598a" />
