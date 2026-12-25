@@ -1,17 +1,17 @@
 [
   {
     "name": "Northland Aerials",
-    "url": "https://tiles-cdn.koordinates.com/services;key=46d82432f7c34b909332d8c2241eca53/tiles/v4/layer=120064/EPSG:3857/{z}/{x}/{y}.png",
+    "url": "https://tiles-cdn.koordinates.com/services;key=xxxxxxxxxx/tiles/v4/layer=120064/EPSG:3857/{z}/{x}/{y}.png",
     "pixel_size_m": 0.3
   },
   {
     "name": "Bathy_Charts_NorthIsland",
-    "url": "https://tiles-cdn.koordinates.com/services;key=46d82432f7c34b909332d8c2241eca53/tiles/v4/set=4758/EPSG:3857/{z}/{x}/{y}.png",
+    "url": "https://tiles-cdn.koordinates.com/services;key=xxxxxxxxxxxx/tiles/v4/set=4758/EPSG:3857/{z}/{x}/{y}.png",
     "pixel_size_m": 2.0
   },
   {
     "name": "NZTopo50",
-    "url": "https://tiles-cdn.koordinates.com/services;key=46d82432f7c34b909332d8c2241eca53/tiles/v4/layer=50767/EPSG:3857/{z}/{x}/{y}.png",
+    "url": "https://tiles-cdn.koordinates.com/services;key=xxxxxxxxxxxxxx/tiles/v4/layer=50767/EPSG:3857/{z}/{x}/{y}.png",
     "pixel_size_m": 4.23333
   },
   {
@@ -26,17 +26,17 @@
   },
   {
     "name": "MapTilerTerrain",
-    "url": "https://api.maptiler.com/maps/topo-v4/256/{z}/{x}/{y}.png?key=UAM0VvfrprA3y0JcFVfm",
+    "url": "https://api.maptiler.com/maps/topo-v4/256/{z}/{x}/{y}.png?key=xxxxx",
     "pixel_size_m": 0.2
   },
   {
     "name": "MapTilerOcean",
-    "url": "https://api.maptiler.com/maps/ocean-v4/{z}/{x}/{y}.png?key=UAM0VvfrprA3y0JcFVfm",
+    "url": "https://api.maptiler.com/maps/ocean-v4/{z}/{x}/{y}.png?key=xxxxx",
     "pixel_size_m": 0.2
   },
   {
     "name": "MapTilerLandscape",
-    "url": "https://api.maptiler.com/maps/landscape-v4/256/{z}/{x}/{y}.png?key=UAM0VvfrprA3y0JcFVfm",
+    "url": "https://api.maptiler.com/maps/landscape-v4/256/{z}/{x}/{y}.png?key=xxxxxx",
     "pixel_size_m": 0.2
   },
   {
