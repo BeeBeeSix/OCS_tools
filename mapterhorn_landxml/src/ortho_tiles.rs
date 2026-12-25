@@ -15,10 +15,10 @@ use tiff::tags::Tag;
 pub fn split_ortho_tiles(bbox: BBox, pixel_size_m: f64) -> (Vec<SubTileJob>, u32, f64) {
     let mid_lat = (bbox.min_lat + bbox.max_lat) * 0.5;
     let cos_lat = mid_lat.to_radians().cos().max(0.1);
-    let px_m = pixel_size_m.clamp(0.05, 50.0);
+    let px_m = pixel_size_m.clamp(0.05, 500.0);
 
     let raw_z = ((156_543.03392 * cos_lat) / px_m).log2().ceil() as i32;
-    let zoom = raw_z.clamp(10, 20) as u32;
+    let zoom = raw_z.clamp(6, 20) as u32;
 
     let max_tile_m = (px_m * 5000.0).max(250.0);
     let total_w_m = (bbox.max_lon - bbox.min_lon).abs() * 111_320.0 * cos_lat;

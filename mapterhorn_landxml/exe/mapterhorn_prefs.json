@@ -1,9 +1,9 @@
 {
-  "base_map": "Osm",
-  "auto_utm": true,
-  "epsg_text": "2193",
+  "base_map": "OpenTopo",
+  "auto_utm": false,
+  "epsg_text": "3857",
   "zoom": 17,
-  "step": 4,
+  "step": 6,
   "min_rl": 0.0,
   "mask_flat_water": false,
   "surf_name": "Mapterhorn_EG",
@@ -12,12 +12,12 @@
   "export_hillshade": false,
   "hillshade_path": "F:\\GIS-DATA\\KERIKERI2m.tif",
   "export_color_relief": false,
-  "color_relief_path": "F:\\GIS-DATA\\KERIKERI2mCR.tif",
+  "color_relief_path": "F:\\GIS-DATA\\LakeTarawera.tif",
   "export_contours": false,
   "contour_interval": 1.0,
   "contours_path": "F:\\GIS-DATA\\KERIKERI_2m_G_1m.dxf",
   "export_ortho": true,
-  "ortho_url": "https://tiles-cdn.koordinates.com/services;key=46d82432f7c34b909332d8c2241eca53/tiles/v4/set=4758/EPSG:3857/{z}/{x}/{y}.png",
-  "ortho_pixel_m": 2.5,
-  "ortho_path": "F:\\GIS-DATA\\KERIKERI-2mA_Bathy.tif"
+  "ortho_url": "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}",
+  "ortho_pixel_m": 500.0,
+  "ortho_path": "F:\\GIS-DATA\\NZ-AUSTRALIA.tif"
 }

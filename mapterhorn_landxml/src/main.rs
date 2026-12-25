@@ -308,7 +308,7 @@ impl MapterhornApp {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.export_ortho, egui::RichText::new("Ortho Imagery GeoTIFF").strong());
                     ui.label("Px:");
-                    ui.add(egui::DragValue::new(&mut self.ortho_pixel_m).range(0.05..=20.0).speed(0.05).suffix("m"));
+                    ui.add(egui::DragValue::new(&mut self.ortho_pixel_m).range(0.05..=500.0).speed(0.10).suffix("m"));
                 });
                 ui.horizontal(|ui| {
                     let mut preset_changed = false;
